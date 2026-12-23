@@ -1970,6 +1970,27 @@ try:
     assert os.path.getmtime(idx) >= before
     assert b'Love Unleashed' in open(idx, 'rb').read()
 
+    # A re-render also shrinks a full-size PNG cover left by an older
+    # publish: it becomes one bounded cover.jpg and the page inlines that.
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
+    if Image is not None:
+        cdir = os.path.join(scratch, 'public', '2026-08-09')
+        for f in os.listdir(cdir):
+            if f.startswith('cover.'):
+                os.unlink(os.path.join(cdir, f))
+        Image.effect_noise((2400, 1800), 64).convert('RGB').save(os.path.join(cdir, 'cover.png'))
+        status, body = action('rerender', '2026-08-09')
+        assert status == 200 and json.loads(body)['ok'], body
+        covers = sorted(f for f in os.listdir(cdir) if f.startswith('cover.'))
+        assert covers == ['cover.jpg'], covers
+        with Image.open(os.path.join(cdir, 'cover.jpg')) as j:
+            assert max(j.size) == 1600, j.size
+        assert open(idx, 'rb').read().count(b'data:image/jpeg;base64,') >= 1, 'JPEG cover inlined'
+        assert os.path.getsize(idx) < 2_000_000, os.path.getsize(idx)
+
     # Re-render all: one click rebuilds every published Sunday's page from
     # its stored guide.json with the current template — a template or
     # styling upgrade reaches the whole backlog without re-converting a

@@ -337,7 +337,58 @@ def _find_cover_image(pdf_path, out_dir, page1_blank=False):
     for f in os.listdir(out_dir):
         if f.startswith('img-'):
             os.unlink(os.path.join(out_dir, f))
-    return dest
+    return shrink_cover(dest)
+
+
+# Longest side of a re-encoded cover. The page shows it a few hundred CSS
+# pixels wide, so this is ample for a high-density screen.
+COVER_MAX_PX = 1600
+
+
+def shrink_cover(path):
+    """Re-encode a PNG cover as a bounded JPEG and return the path to use.
+
+    pdfimages hands a losslessly-embedded cover back as a PNG at print
+    resolution — 7 MB for one Sunday on the droplet — and the renderer then
+    inlines it as base64, so the page a visitor downloads carried it again at
+    a third larger. The printed PDF stays the source of truth and is kept
+    untouched; this only bounds the copy the web page shows.
+
+    Needs Pillow, which is optional: without it (or if the image cannot be
+    read, or the JPEG would not be smaller) the original path comes back
+    unchanged. JPEG and WebP covers are left alone — re-encoding those is
+    generation loss for little gain."""
+    if os.path.splitext(path)[1].lower() != '.png':
+        return path
+    try:
+        from PIL import Image
+    except ImportError:
+        return path
+    dest = os.path.splitext(path)[0] + '.jpg'
+    tmp = dest + '.tmp'
+    try:
+        with Image.open(path) as im:
+            im.load()
+            if im.mode in ('RGBA', 'LA') or (im.mode == 'P' and 'transparency' in im.info):
+                # JPEG has no alpha: flatten onto the page's white.
+                rgba = im.convert('RGBA')
+                flat = Image.new('RGB', rgba.size, (255, 255, 255))
+                flat.paste(rgba, mask=rgba.getchannel('A'))
+                im = flat
+            elif im.mode not in ('RGB', 'L'):
+                im = im.convert('RGB')
+            im.thumbnail((COVER_MAX_PX, COVER_MAX_PX), Image.LANCZOS)
+            im.save(tmp, 'JPEG', quality=85, optimize=True)
+        if os.path.getsize(tmp) >= os.path.getsize(path):
+            os.unlink(tmp)
+            return path
+        os.replace(tmp, dest)
+        os.unlink(path)
+        return dest
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        return path
 
 
 def render_page_image(pdf_path, page_num, dest):

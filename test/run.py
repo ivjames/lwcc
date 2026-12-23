@@ -738,6 +738,42 @@ try:
     else:
         print('  (scan color test skipped — tesseract not installed)', file=sys.stderr)
 
+    # A PNG cover (pdfimages returns a losslessly-embedded cover as one, at
+    # print resolution) is re-encoded as a bounded JPEG; the original goes,
+    # JPEG covers are left alone, and an unreadable file is passed through
+    # rather than lost. Pillow is optional, so the test is too.
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
+        print('  (cover shrink test skipped — Pillow not installed)', file=sys.stderr)
+    if Image is not None:
+        from wgconvert.extract import COVER_MAX_PX, shrink_cover
+        cdir = tempfile.mkdtemp(prefix='wg-cover-')
+        try:
+            big = os.path.join(cdir, 'cover.png')
+            im = Image.effect_noise((2400, 1800), 64).convert('RGBA')
+            im.putalpha(128)
+            im.save(big)
+            big_size = os.path.getsize(big)
+            out = shrink_cover(big)
+            assert out == os.path.join(cdir, 'cover.jpg'), out
+            assert not os.path.exists(big), 'the PNG is replaced, not kept beside the JPEG'
+            assert os.listdir(cdir) == ['cover.jpg'], os.listdir(cdir)
+            with Image.open(out) as j:
+                assert j.format == 'JPEG' and max(j.size) == COVER_MAX_PX, (j.format, j.size)
+                assert j.size == (1600, 1200), 'aspect ratio kept'
+            assert os.path.getsize(out) < big_size
+            assert shrink_cover(out) == out, 'a JPEG cover is left alone'
+            bad = os.path.join(cdir, 'bad', 'cover.png')
+            os.makedirs(os.path.dirname(bad))
+            with open(bad, 'wb') as fh:
+                fh.write(b'not a png')
+            assert shrink_cover(bad) == bad and os.listdir(os.path.dirname(bad)) == ['cover.png'], \
+                'an unreadable cover is passed through untouched'
+        finally:
+            shutil.rmtree(cdir, ignore_errors=True)
+
     print('all tests passed')
 finally:
     shutil.rmtree(work_dir, ignore_errors=True)

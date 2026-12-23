@@ -83,7 +83,8 @@ ADMIN_ONLY_ACTIONS = frozenset((
 sys.path.insert(0, ROOT)
 import lwccauth  # noqa: E402
 from wgconvert import aiscan, extract, parse, render  # noqa: E402
-from wgconvert.extract import render_page_image, render_page_region  # noqa: E402
+from wgconvert.extract import (render_page_image, render_page_region,  # noqa: E402
+                               shrink_cover)
 from wgconvert.merge import merge_guides  # noqa: E402
 
 # Every timestamp the app stamps or shows is Pacific wall-clock — the
@@ -323,6 +324,13 @@ def convert_pdf(pdf_path, date_override=None, source_name=None, keep_edits=False
             cover_dest = None
             if extracted.cover_path and not guide.get('suppressCover'):
                 cover_dest = os.path.join(out_dir, 'cover' + os.path.splitext(extracted.cover_path)[1])
+                # One cover per Sunday: a re-convert whose cover changed type
+                # (a PNG now re-encoded as JPEG) must not leave the old file
+                # for a later re-render to pick up instead.
+                for f in os.listdir(out_dir):
+                    if re.fullmatch(r'cover\.(jpe?g|png|webp)', f) \
+                            and f != os.path.basename(cover_dest):
+                        os.unlink(os.path.join(out_dir, f))
                 shutil.copyfile(extracted.cover_path, cover_dest)
             for fl in guide.get('flyers') or []:
                 fl['image'] = f"flyer-{fl['page']}.jpg"
@@ -586,8 +594,13 @@ def rerender_date(d):
     out_dir = os.path.join(PUBLIC, d)
     with open(os.path.join(out_dir, 'guide.json'), encoding='utf-8') as fh:
         g = json.load(fh)
-    cover = next((f for f in os.listdir(out_dir)
+    cover = next((f for f in sorted(os.listdir(out_dir))
                   if re.fullmatch(r'cover\.(jpe?g|png|webp)', f)), None)
+    if cover:
+        # Covers published before PNGs were re-encoded are still full-size on
+        # disk; a re-render is where the backlog picks the smaller copy up
+        # (so "Re-render all" shrinks every stored page without a re-convert).
+        cover = os.path.basename(shrink_cover(os.path.join(out_dir, cover)))
     html = render(g, load_church(),
                   banner_path=os.path.join(ROOT, 'assets', 'banner.png'),
                   cover_path=os.path.join(out_dir, cover) if cover else None,
