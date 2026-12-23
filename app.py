@@ -83,7 +83,8 @@ ADMIN_ONLY_ACTIONS = frozenset((
 sys.path.insert(0, ROOT)
 import lwccauth  # noqa: E402
 from wgconvert import aiscan, extract, parse, render  # noqa: E402
-from wgconvert.extract import render_page_image, render_page_region  # noqa: E402
+from wgconvert.extract import (render_page_image, render_page_region,  # noqa: E402
+                               shrink_cover)
 from wgconvert.merge import merge_guides  # noqa: E402
 
 # Every timestamp the app stamps or shows is Pacific wall-clock — the
@@ -323,6 +324,13 @@ def convert_pdf(pdf_path, date_override=None, source_name=None, keep_edits=False
             cover_dest = None
             if extracted.cover_path and not guide.get('suppressCover'):
                 cover_dest = os.path.join(out_dir, 'cover' + os.path.splitext(extracted.cover_path)[1])
+                # One cover per Sunday: a re-convert whose cover changed type
+                # (a PNG now re-encoded as JPEG) must not leave the old file
+                # for a later re-render to pick up instead.
+                for f in os.listdir(out_dir):
+                    if re.fullmatch(r'cover\.(jpe?g|png|webp)', f) \
+                            and f != os.path.basename(cover_dest):
+                        os.unlink(os.path.join(out_dir, f))
                 shutil.copyfile(extracted.cover_path, cover_dest)
             for fl in guide.get('flyers') or []:
                 fl['image'] = f"flyer-{fl['page']}.jpg"
@@ -353,7 +361,8 @@ def convert_pdf(pdf_path, date_override=None, source_name=None, keep_edits=False
                 shutil.copyfile(pdf_path, source_dest)
             html = render(guide, church,
                           banner_path=os.path.join(ROOT, 'assets', 'banner.png'),
-                          cover_path=cover_dest, flyer_dir=out_dir)
+                          cover_path=cover_dest, flyer_dir=out_dir,
+                          **linked_images(os.path.basename(out_dir)))
             with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as fh:
                 fh.write(html)
             return guide, replaced
@@ -379,6 +388,9 @@ CONVERT_Q = queue.Queue()
 # subprocesses); publishing into public/<date>/ is serialized so two jobs
 # never interleave writes.
 PUBLISH_LOCK = threading.Lock()
+# Guards choosing and re-encoding a stored cover (see rerender_date). Separate
+# from PUBLISH_LOCK so a save never waits behind a conversion's OCR.
+COVER_LOCK = threading.Lock()
 
 
 def convert_workers():
@@ -581,17 +593,44 @@ def mark_reviewed(d):
         write_guide_json(path, g)
 
 
+BANNER_URL = '/assets/banner.png'
+
+
+def linked_images(d):
+    """render() arguments that make a published page link to its images
+    rather than inline them. This server serves public/<date>/ statically, so
+    the cover, photos and flyers already sit at these URLs, and the banner is
+    one shared file (route_get) instead of a copy inside every page. The
+    prefix is absolute because the newest Sunday is also served at '/'."""
+    return {'image_base': f'/{d}/', 'banner_url': BANNER_URL}
+
+
 def rerender_date(d):
     """Rebuild index.html from the stored guide.json (after hand-edits)."""
     out_dir = os.path.join(PUBLIC, d)
     with open(os.path.join(out_dir, 'guide.json'), encoding='utf-8') as fh:
         g = json.load(fh)
-    cover = next((f for f in os.listdir(out_dir)
-                  if re.fullmatch(r'cover\.(jpe?g|png|webp)', f)), None)
+    def stored_cover():
+        return next((f for f in sorted(os.listdir(out_dir))
+                     if re.fullmatch(r'cover\.(jpe?g|png|webp)', f)), None)
+    # Covers published before PNGs were re-encoded are still full-size on
+    # disk; a re-render is where the backlog picks the smaller copy up (so
+    # "Re-render all" shrinks every stored page without a re-convert).
+    # Shrinking replaces cover.png with cover.jpg, and requests run on
+    # threads: two re-renders of one Sunday (an editor's save during a
+    # Re-render all) must not both pick the PNG, or the loser renders a page
+    # with no cover and reports success. So pick-and-shrink is serialized,
+    # and a cover that vanished anyway (a publish swapping it) is re-read.
+    with COVER_LOCK:
+        cover = stored_cover()
+        if cover:
+            cover = os.path.basename(shrink_cover(os.path.join(out_dir, cover)))
+            if not os.path.exists(os.path.join(out_dir, cover)):
+                cover = stored_cover()
     html = render(g, load_church(),
                   banner_path=os.path.join(ROOT, 'assets', 'banner.png'),
                   cover_path=os.path.join(out_dir, cover) if cover else None,
-                  flyer_dir=out_dir)
+                  flyer_dir=out_dir, **linked_images(d))
     with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as fh:
         fh.write(html)
 
@@ -2949,6 +2988,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 'degraded: missing ' + ', '.join(missing) + \
                 ' — apt-get install -y poppler-utils tesseract-ocr\n'
             self.send_page(body, ctype='text/plain')
+            return
+        if path == BANNER_URL:
+            try:
+                with open(os.path.join(ROOT, 'assets', 'banner.png'), 'rb') as fh:
+                    self.send_page(fh.read(), ctype='image/png')
+            except OSError:
+                self.send_error(404, 'Not Found')
             return
         if path == '/api/status':
             if not self.api_user():

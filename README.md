@@ -206,8 +206,10 @@ Tests: `python3 test/run.py` (converter) and `python3 test/test_app.py`
 # Worship-guide converter
 
 Converts Community Church Leisure World's weekly worship-guide PDFs into
-self-contained, accessible web pages (one HTML file per Sunday, images
-inlined, no external requests). Built to chew through the backlog of past
+accessible web pages, one per Sunday. The `wg-convert` CLI writes each as a
+self-contained HTML file (images inlined, no external requests); the site
+itself publishes pages that link to the image files beside them and to one
+shared banner, so image data is stored once and not again inside every page. Built to chew through the backlog of past
 guides as well as each new week's PDF.
 
 ```
@@ -297,6 +299,9 @@ changes still unify to one color per word.
 - `poppler-utils` (`pdftohtml`, `pdfimages`, `pdftoppm`, `pdfinfo`)
 - `tesseract-ocr` — only for the Prayer Journal page; without it the page is
   skipped with a warning
+- Pillow — optional. With it, a cover that comes out of the PDF as a PNG is
+  re-encoded as a JPEG at most 1600 px on its longest side (new uploads, and
+  existing Sundays when re-rendered). Without it covers are kept as extracted.
 
 ## Repo layout
 

@@ -1970,6 +1970,68 @@ try:
     assert os.path.getmtime(idx) >= before
     assert b'Love Unleashed' in open(idx, 'rb').read()
 
+    # A re-render also shrinks a full-size PNG cover left by an older
+    # publish: it becomes one bounded cover.jpg and the page inlines that.
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
+    if Image is not None:
+        cdir = os.path.join(scratch, 'public', '2026-08-09')
+        for f in os.listdir(cdir):
+            if f.startswith('cover.'):
+                os.unlink(os.path.join(cdir, f))
+        Image.effect_noise((2400, 1800), 64).convert('RGB').save(os.path.join(cdir, 'cover.png'))
+        status, body = action('rerender', '2026-08-09')
+        assert status == 200 and json.loads(body)['ok'], body
+        covers = sorted(f for f in os.listdir(cdir) if f.startswith('cover.'))
+        assert covers == ['cover.jpg'], covers
+        with Image.open(os.path.join(cdir, 'cover.jpg')) as j:
+            assert max(j.size) == 1600, j.size
+        # Published pages link to their images rather than inline them: the
+        # files are served from the Sunday's own directory and the banner
+        # from one shared URL, so a page carries no image data at all.
+        page = open(idx, 'rb').read()
+        assert b'src="/2026-08-09/cover.jpg"' in page, 'cover linked by absolute URL'
+        assert b'src="/assets/banner.png"' in page, 'banner linked, not embedded'
+        assert b'data:image/' not in page, 'no inlined image data left in the page'
+        assert os.path.getsize(idx) < 200_000, os.path.getsize(idx)
+        status, body = req('/2026-08-09/cover.jpg')
+        assert status == 200 and body[:2] == b'\xff\xd8', 'the linked cover is served'
+        assert LAST['headers'].get('Content-Type') == 'image/jpeg', LAST['headers'].get('Content-Type')
+        status, body = req('/assets/banner.png')
+        assert status == 200 and body[:8] == b'\x89PNG\r\n\x1a\n', 'the shared banner is served'
+        assert LAST['headers'].get('Content-Type') == 'image/png'
+        # The newest Sunday is also served at '/', where a relative image
+        # URL would resolve against the wrong directory.
+        status, body = req('/')
+        assert status == 200 and b'data:image/' not in body
+        for u in set(re.findall(rb'<img[^>]* src="([^"]+)"', body)):
+            assert u.startswith(b'/'), u
+            st, _ = req(u.decode())
+            assert st == 200, (u, st)
+
+        # Concurrent re-renders of a Sunday whose cover is still a PNG: every
+        # one must render with the cover. Unserialized, the loser of the race
+        # finds its PNG already replaced and writes a page with no cover.
+        import threading
+        for _ in range(3):
+            os.unlink(os.path.join(cdir, 'cover.jpg'))
+            Image.effect_noise((2400, 1800), 64).convert('RGB').save(os.path.join(cdir, 'cover.png'))
+            results = []
+            def _rr():
+                st, bd = action('rerender', '2026-08-09')
+                results.append(st == 200 and json.loads(bd)['ok'])
+            threads = [threading.Thread(target=_rr) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert results == [True] * 6, results
+            assert sorted(f for f in os.listdir(cdir) if f.startswith('cover.')) == ['cover.jpg']
+            assert b'src="/2026-08-09/cover.jpg"' in open(idx, 'rb').read(), \
+                'the page left by concurrent re-renders still has its cover'
+
     # Re-render all: one click rebuilds every published Sunday's page from
     # its stored guide.json with the current template — a template or
     # styling upgrade reaches the whole backlog without re-converting a
