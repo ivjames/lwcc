@@ -1991,6 +1991,27 @@ try:
         assert open(idx, 'rb').read().count(b'data:image/jpeg;base64,') >= 1, 'JPEG cover inlined'
         assert os.path.getsize(idx) < 2_000_000, os.path.getsize(idx)
 
+        # Concurrent re-renders of a Sunday whose cover is still a PNG: every
+        # one must render with the cover. Unserialized, the loser of the race
+        # finds its PNG already replaced and writes a page with no cover.
+        import threading
+        for _ in range(3):
+            os.unlink(os.path.join(cdir, 'cover.jpg'))
+            Image.effect_noise((2400, 1800), 64).convert('RGB').save(os.path.join(cdir, 'cover.png'))
+            results = []
+            def _rr():
+                st, bd = action('rerender', '2026-08-09')
+                results.append(st == 200 and json.loads(bd)['ok'])
+            threads = [threading.Thread(target=_rr) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert results == [True] * 6, results
+            assert sorted(f for f in os.listdir(cdir) if f.startswith('cover.')) == ['cover.jpg']
+            assert open(idx, 'rb').read().count(b'data:image/jpeg;base64,') >= 1, \
+                'the page left by concurrent re-renders still has its cover'
+
     # Re-render all: one click rebuilds every published Sunday's page from
     # its stored guide.json with the current template — a template or
     # styling upgrade reaches the whole backlog without re-converting a

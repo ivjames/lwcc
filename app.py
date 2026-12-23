@@ -387,6 +387,9 @@ CONVERT_Q = queue.Queue()
 # subprocesses); publishing into public/<date>/ is serialized so two jobs
 # never interleave writes.
 PUBLISH_LOCK = threading.Lock()
+# Guards choosing and re-encoding a stored cover (see rerender_date). Separate
+# from PUBLISH_LOCK so a save never waits behind a conversion's OCR.
+COVER_LOCK = threading.Lock()
 
 
 def convert_workers():
@@ -594,13 +597,23 @@ def rerender_date(d):
     out_dir = os.path.join(PUBLIC, d)
     with open(os.path.join(out_dir, 'guide.json'), encoding='utf-8') as fh:
         g = json.load(fh)
-    cover = next((f for f in sorted(os.listdir(out_dir))
-                  if re.fullmatch(r'cover\.(jpe?g|png|webp)', f)), None)
-    if cover:
-        # Covers published before PNGs were re-encoded are still full-size on
-        # disk; a re-render is where the backlog picks the smaller copy up
-        # (so "Re-render all" shrinks every stored page without a re-convert).
-        cover = os.path.basename(shrink_cover(os.path.join(out_dir, cover)))
+    def stored_cover():
+        return next((f for f in sorted(os.listdir(out_dir))
+                     if re.fullmatch(r'cover\.(jpe?g|png|webp)', f)), None)
+    # Covers published before PNGs were re-encoded are still full-size on
+    # disk; a re-render is where the backlog picks the smaller copy up (so
+    # "Re-render all" shrinks every stored page without a re-convert).
+    # Shrinking replaces cover.png with cover.jpg, and requests run on
+    # threads: two re-renders of one Sunday (an editor's save during a
+    # Re-render all) must not both pick the PNG, or the loser renders a page
+    # with no cover and reports success. So pick-and-shrink is serialized,
+    # and a cover that vanished anyway (a publish swapping it) is re-read.
+    with COVER_LOCK:
+        cover = stored_cover()
+        if cover:
+            cover = os.path.basename(shrink_cover(os.path.join(out_dir, cover)))
+            if not os.path.exists(os.path.join(out_dir, cover)):
+                cover = stored_cover()
     html = render(g, load_church(),
                   banner_path=os.path.join(ROOT, 'assets', 'banner.png'),
                   cover_path=os.path.join(out_dir, cover) if cover else None,
