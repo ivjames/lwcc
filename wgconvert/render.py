@@ -1,11 +1,14 @@
-"""Render stage: guide dict + church config + images -> self-contained
-index.html in the approved lab-tested design (single file, images inlined as
-data URIs, no external requests, large-type/high-contrast friendly)."""
+"""Render stage: guide dict + church config + images -> index.html in the
+approved lab-tested design (large-type/high-contrast friendly). Standalone by
+default — a single file, images inlined as data URIs, no external requests —
+or, for a server that serves the image files itself, linking to them (see
+render())."""
 from __future__ import annotations
 
 import base64
 import os
 import re
+import urllib.parse
 
 TEMPLATE_CSS = os.path.join(os.path.dirname(__file__), '..', 'template', 'guide.css')
 
@@ -159,11 +162,27 @@ def body_html(item):
     return '\n      '.join(parts)
 
 
-def render(guide, church, banner_path=None, cover_path=None, css_path=None, flyer_dir=None):
+def render(guide, church, banner_path=None, cover_path=None, css_path=None, flyer_dir=None,
+           image_base=None, banner_url=None):
+    """Render the page. By default every image is inlined as a data URI, so
+    the file stands alone (what the CLI writes). A server that also serves
+    the image files passes `image_base` — the URL prefix of the directory
+    holding them, e.g. '/2026-08-02/' — and `banner_url`, and the page links
+    to them instead: the images are then stored once rather than again as
+    base64 inside every page, and a browser can cache them."""
     with open(css_path or TEMPLATE_CSS, encoding='utf-8') as fh:
         css = fh.read()
-    banner = data_uri(banner_path) if banner_path and os.path.exists(banner_path) else None
-    cover = data_uri(cover_path) if cover_path and os.path.exists(cover_path) else None
+
+    def src(path):
+        if image_base is None:
+            return data_uri(path)
+        return esc(image_base + urllib.parse.quote(os.path.basename(path)))
+
+    if banner_path and os.path.exists(banner_path):
+        banner = esc(banner_url) if banner_url else data_uri(banner_path)
+    else:
+        banner = None
+    cover = src(cover_path) if cover_path and os.path.exists(cover_path) else None
 
     toc = []
     sections = []
@@ -293,7 +312,7 @@ def render(guide, church, banner_path=None, cover_path=None, css_path=None, flye
         alt = caption or f'Photo from the printed guide (page {im["page"]})'
         cap_html = f'\n      <figcaption>{esc(caption)}</figcaption>' if caption else ''
         figs.append(f'''    <figure class="photo">
-      <img src="{data_uri(path)}" alt="{esc(alt)}">{cap_html}
+      <img src="{src(path)}" alt="{esc(alt)}">{cap_html}
     </figure>''')
     if figs:
         toc.append(('#photos', 'Photos'))
@@ -313,7 +332,7 @@ def render(guide, church, banner_path=None, cover_path=None, css_path=None, flye
         if os.path.exists(path):
             flyer_imgs.append(
                 f'    <img class="cover" style="max-width:640px;margin:14px auto" '
-                f'src="{data_uri(path)}" '
+                f'src="{src(path)}" '
                 f'alt="Insert from the printed guide (page {fl["page"]})">')
     if flyer_imgs:
         toc.append(('#flyers', 'Flyers'))

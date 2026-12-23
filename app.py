@@ -361,7 +361,8 @@ def convert_pdf(pdf_path, date_override=None, source_name=None, keep_edits=False
                 shutil.copyfile(pdf_path, source_dest)
             html = render(guide, church,
                           banner_path=os.path.join(ROOT, 'assets', 'banner.png'),
-                          cover_path=cover_dest, flyer_dir=out_dir)
+                          cover_path=cover_dest, flyer_dir=out_dir,
+                          **linked_images(os.path.basename(out_dir)))
             with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as fh:
                 fh.write(html)
             return guide, replaced
@@ -592,6 +593,18 @@ def mark_reviewed(d):
         write_guide_json(path, g)
 
 
+BANNER_URL = '/assets/banner.png'
+
+
+def linked_images(d):
+    """render() arguments that make a published page link to its images
+    rather than inline them. This server serves public/<date>/ statically, so
+    the cover, photos and flyers already sit at these URLs, and the banner is
+    one shared file (route_get) instead of a copy inside every page. The
+    prefix is absolute because the newest Sunday is also served at '/'."""
+    return {'image_base': f'/{d}/', 'banner_url': BANNER_URL}
+
+
 def rerender_date(d):
     """Rebuild index.html from the stored guide.json (after hand-edits)."""
     out_dir = os.path.join(PUBLIC, d)
@@ -617,7 +630,7 @@ def rerender_date(d):
     html = render(g, load_church(),
                   banner_path=os.path.join(ROOT, 'assets', 'banner.png'),
                   cover_path=os.path.join(out_dir, cover) if cover else None,
-                  flyer_dir=out_dir)
+                  flyer_dir=out_dir, **linked_images(d))
     with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as fh:
         fh.write(html)
 
@@ -2975,6 +2988,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 'degraded: missing ' + ', '.join(missing) + \
                 ' — apt-get install -y poppler-utils tesseract-ocr\n'
             self.send_page(body, ctype='text/plain')
+            return
+        if path == BANNER_URL:
+            try:
+                with open(os.path.join(ROOT, 'assets', 'banner.png'), 'rb') as fh:
+                    self.send_page(fh.read(), ctype='image/png')
+            except OSError:
+                self.send_error(404, 'Not Found')
             return
         if path == '/api/status':
             if not self.api_user():
